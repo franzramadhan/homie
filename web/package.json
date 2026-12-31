@@ -7,7 +7,8 @@
     "build": "tsc --noEmit && vite build",
     "typecheck": "tsc --noEmit",
     "check:contrast": "node scripts/contrast.mjs",
-    "check:csv": "bun scripts/csv.test.ts"
+    "check:csv": "bun scripts/csv.test.ts",
+    "check:paging": "bun test scripts/paging.test.ts"
   },
   "dependencies": {
     "@novnc/novnc": "1.7.0",
