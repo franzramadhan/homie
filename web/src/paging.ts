@@ -7,11 +7,10 @@ export const PAGE = 200;
 export type Paging = { limit: number; view: string };
 
 /** Rows to render: the paging limit while the view is unchanged, else the first page. */
-export const limitFor = (p: Paging, view: string): number => {
-  throw new Error(`rfc 0030 ${p.limit} ${view}`);
-};
+export const limitFor = (p: Paging, view: string): number => (p.view === view ? p.limit : PAGE);
 
 /** Footer of a table with more than one page, else null. */
 export function footer(shown: number, total: number): { text: string; more: boolean } | null {
-  throw new Error(`rfc 0030 ${shown} ${total}`);
+  if (total <= PAGE) return null;
+  return { text: `Showing ${Math.min(shown, total)} of ${total}`, more: shown < total };
 }

@@ -19,6 +19,7 @@ import {
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import type { Envelope } from "./api";
 import { csv, download, fileName } from "./csv";
+import { footer, limitFor, PAGE, type Paging } from "./paging";
 
 export type Tone = "ok" | "warn" | "bad" | "quiet" | "muted";
 
@@ -174,7 +175,8 @@ const features = tableFeatures({
 export type Col<T extends RowData> = ColumnDef<typeof features, T>;
 
 /** A table with click-to-sort headers, an optional text filter, and an
- * export of the rows it shows (RFC 0029). `name` goes into the file name. */
+ * export of every filtered and sorted row (RFC 0029). It renders the first
+ * 200 rows and a footer shows more (RFC 0030). `name` goes into the file name. */
 export function DataTable<T extends RowData>({ columns, data, filter = true, empty = "Nothing to show", name = "table", exportable = true }: { columns: Col<T>[]; data: T[]; filter?: boolean; empty?: string; name?: string; exportable?: boolean }) {
   const [globalFilter, setGlobalFilter] = useState("");
   const table = useTable(
@@ -189,6 +191,11 @@ export function DataTable<T extends RowData>({ columns, data, filter = true, emp
     (s) => ({ sorting: s.sorting, globalFilter: s.globalFilter }),
   );
   const rows = table.getRowModel().rows;
+  // a new filter or sort starts over at the first page; a live update keeps the limit
+  const view = JSON.stringify([globalFilter, table.state.sorting]);
+  const [paging, setPaging] = useState<Paging>({ limit: PAGE, view });
+  const limit = limitFor(paging, view);
+  const foot = footer(limit, rows.length);
   // columns with a value; display-only ones (buttons) stay out of the export
   const exportCsv = () => {
     const cols = table.getAllLeafColumns().filter((c) => c.accessorFn);
@@ -240,7 +247,7 @@ export function DataTable<T extends RowData>({ columns, data, filter = true, emp
             ))}
           </thead>
           <tbody>
-            {rows.map((r) => (
+            {rows.slice(0, limit).map((r) => (
               <tr key={r.id} className="border-b border-hairline align-top last:border-0 hover:bg-surface-2">
                 {r.getAllCells().map((c) => (
                   <td key={c.id} className="py-[7px] pr-3 whitespace-nowrap">
@@ -252,6 +259,13 @@ export function DataTable<T extends RowData>({ columns, data, filter = true, emp
           </tbody>
         </table>
         {rows.length === 0 && <p className="py-2 text-sm text-ink-subtle">{empty}</p>}
+        {foot && (
+          <div className="flex items-center gap-2 py-2 text-xs text-ink-subtle">
+            {foot.text}
+            {foot.more && <Button onClick={() => setPaging({ limit: limit + PAGE, view })}>Show {PAGE} more</Button>}
+            {foot.more && <Button onClick={() => setPaging({ limit: Infinity, view })}>Show all</Button>}
+          </div>
+        )}
       </div>
     </div>
   );
