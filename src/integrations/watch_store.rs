@@ -21,7 +21,7 @@ pub enum Store {
     /// watches live in the Homie session, never here (RFC 0017)
     Session,
     File(PathBuf),
-    ConfigMap(Api<ConfigMap>),
+    ConfigMap(Box<Api<ConfigMap>>),
 }
 
 impl Store {
@@ -47,7 +47,10 @@ impl Store {
         let ns = std::fs::read_to_string(NAMESPACE_FILE)
             .map_err(|e| format!("github.store = \"configmap\" runs in a cluster only: {e}"))?;
         let client = kube::Client::try_from(kube::Config::incluster()?)?;
-        Ok(Self::ConfigMap(Api::namespaced(client, ns.trim())))
+        Ok(Self::ConfigMap(Box::new(Api::namespaced(
+            client,
+            ns.trim(),
+        ))))
     }
 
     pub fn name(&self) -> Option<&'static str> {
@@ -226,7 +229,7 @@ mod tests {
     #[tokio::test]
     async fn configmap_against_fake_api() {
         let (url, cm, writes) = fake_api().await;
-        let store = Store::ConfigMap(Api::namespaced(testkit::kube_client(&url), "ns"));
+        let store = Store::ConfigMap(Box::new(Api::namespaced(testkit::kube_client(&url), "ns")));
         assert_eq!(store.name(), Some("configmap"));
         assert!(store.load().await.unwrap().is_empty());
         let mut w = vec![Watch {
