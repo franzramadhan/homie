@@ -2,7 +2,7 @@
 
 | Status | Date | PR | Release |
 |---|---|---|---|
-| draft | 2026-12-31 | | |
+| accepted | 2026-12-31 | #155 | |
 
 > Every table renders at most 200 rows at first, with buttons to show more or all of them.
 > Filter, sort and export still work on every row, so pages for big clusters
