@@ -87,7 +87,7 @@ jobs:
           persist-credentials: false
       - uses: azure/setup-helm@9bc31f4ebc9c6b171d7bfbaa5d006ae7abdb4310 # v5.0.1
         with:
-          version: v4.3.1
+          version: v4.3.3
       - run: helm lint charts/homie --strict
       - run: helm template homie charts/homie --set rbac.helmReleases=true --set ingress.enabled=true --set httpRoute.enabled=true > /dev/null
 
