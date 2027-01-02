@@ -40,12 +40,19 @@ struct Entry {
     at: Option<Instant>,
 }
 
+/// A failed fetch, handed to the callers that queued behind it.
+struct Failure {
+    at: Instant,
+    error: String,
+}
+
 pub struct Cache {
     entries: Mutex<HashMap<String, Entry>>,
     snapshot: Option<PathBuf>,
     dirty: AtomicBool,
-    /// One lock per key, so concurrent misses share one fetch (entries are never removed)
-    flights: Mutex<HashMap<String, std::sync::Arc<tokio::sync::Mutex<()>>>>,
+    /// One lock per key, so concurrent misses share one fetch (entries are never removed).
+    /// The lock holds the last failure, so waiters share it instead of refetching.
+    flights: Mutex<HashMap<String, std::sync::Arc<tokio::sync::Mutex<Option<Failure>>>>>,
     /// Bumped by `invalidate`, so live streams re-query right away (RFC 0009)
     changed: tokio::sync::watch::Sender<()>,
 }
@@ -100,10 +107,19 @@ impl Cache {
             .entry(key.to_string())
             .or_default()
             .clone();
-        // a caller that waited finds the entry the first one stored
-        let _flight = lock.lock().await;
+        let queued = Instant::now();
+        // a caller that waited finds the entry the first one stored, or its failure
+        let mut flight = lock.lock().await;
         if let Some(env) = fresh(&self.entries.lock().unwrap()) {
             return env;
+        }
+        if let Some(f) = flight.as_ref().filter(|f| f.at >= queued) {
+            return envelope(
+                self.entries.lock().unwrap().get(key),
+                true,
+                quiet,
+                Some(f.error.clone()),
+            );
         }
         let started = Instant::now();
         let result = fetch().await;
@@ -122,6 +138,7 @@ impl Cache {
                 let env = envelope(Some(&entry), false, quiet, None);
                 entries.insert(key.to_string(), entry);
                 self.dirty.store(true, Ordering::Relaxed);
+                *flight = None;
                 env
             }
             Err(e) => {
@@ -138,6 +155,10 @@ impl Cache {
                 } else {
                     tracing::warn!(msg = "query", source = key, ms, status, error = %e);
                 }
+                *flight = Some(Failure {
+                    at: Instant::now(),
+                    error: e.to_string(),
+                });
                 envelope(entries.get(key), true, quiet, Some(e.to_string()))
             }
         }
@@ -291,6 +312,30 @@ mod tests {
         assert_eq!(calls.load(Ordering::SeqCst), 1);
         assert_eq!(a.data, Some(json!({"n": 1})));
         assert_eq!(b.data, Some(json!({"n": 1})));
+    }
+
+    #[tokio::test]
+    async fn concurrent_misses_share_a_failure() {
+        let cache = Cache::new(None).unwrap();
+        let calls = std::sync::atomic::AtomicUsize::new(0);
+        let fetch = || async {
+            calls.fetch_add(1, Ordering::SeqCst);
+            tokio::time::sleep(Duration::from_millis(50)).await;
+            Err("down".into())
+        };
+        let ttl = Duration::from_secs(60);
+        let (a, b, c) = tokio::join!(
+            cache.get("k8s:prod", ttl, false, fetch),
+            cache.get("k8s:prod", ttl, false, fetch),
+            cache.get("k8s:prod", ttl, false, fetch)
+        );
+        assert_eq!(calls.load(Ordering::SeqCst), 1);
+        for env in [a, b, c] {
+            assert_eq!(env.error.as_deref(), Some("down"));
+        }
+        // a later caller retries
+        cache.get("k8s:prod", ttl, false, fetch).await;
+        assert_eq!(calls.load(Ordering::SeqCst), 2);
     }
 
     #[tokio::test]
