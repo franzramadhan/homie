@@ -257,6 +257,42 @@ mod tests {
         cache.persist_loop().await;
     }
 
+    #[tokio::test]
+    async fn concurrent_misses_fetch_once() {
+        let cache = Cache::new(None).unwrap();
+        let calls = std::sync::atomic::AtomicUsize::new(0);
+        let fetch = || async {
+            calls.fetch_add(1, Ordering::SeqCst);
+            tokio::time::sleep(Duration::from_millis(50)).await;
+            Ok(json!({"n": 1}))
+        };
+        let ttl = Duration::from_secs(60);
+        let (a, b) = tokio::join!(
+            cache.get("k8s:prod", ttl, false, fetch),
+            cache.get("k8s:prod", ttl, false, fetch)
+        );
+        assert_eq!(calls.load(Ordering::SeqCst), 1);
+        assert_eq!(a.data, Some(json!({"n": 1})));
+        assert_eq!(b.data, Some(json!({"n": 1})));
+    }
+
+    #[tokio::test]
+    async fn invalidate_matches_whole_segments() {
+        let cache = Cache::new(None).unwrap();
+        let ttl = Duration::from_secs(60);
+        for k in ["k8s:prod", "k8s:prod:role:viewer", "k8s:prod-b"] {
+            cache.get(k, ttl, false, || async { Ok(json!(1)) }).await;
+        }
+        cache.invalidate("k8s:prod");
+        let fresh = |k: &str| cache.entries.lock().unwrap()[k].at.is_some();
+        assert!(!fresh("k8s:prod"));
+        assert!(!fresh("k8s:prod:role:viewer"));
+        assert!(fresh("k8s:prod-b"));
+        // a trailing colon still means the whole family
+        cache.invalidate("k8s:");
+        assert!(!fresh("k8s:prod-b"));
+    }
+
     #[test]
     fn unreadable_snapshots() {
         let dir = tmp("garbage");
