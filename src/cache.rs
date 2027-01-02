@@ -44,6 +44,8 @@ pub struct Cache {
     entries: Mutex<HashMap<String, Entry>>,
     snapshot: Option<PathBuf>,
     dirty: AtomicBool,
+    /// One lock per key, so concurrent misses share one fetch (entries are never removed)
+    flights: Mutex<HashMap<String, std::sync::Arc<tokio::sync::Mutex<()>>>>,
     /// Bumped by `invalidate`, so live streams re-query right away (RFC 0009)
     changed: tokio::sync::watch::Sender<()>,
 }
@@ -70,22 +72,38 @@ impl Cache {
             entries: Mutex::new(entries),
             snapshot,
             dirty: AtomicBool::new(false),
+            flights: Mutex::default(),
             changed: tokio::sync::watch::Sender::new(()),
         })
     }
 
     /// Fresh cached data, else `fetch`. When `fetch` fails, the last good data
     /// is returned with `stale: true` and the error.
-    // ponytail: two concurrent misses on one key both fetch; add a per-key lock if a backend minds
     pub async fn get<F, Fut>(&self, key: &str, ttl: Duration, quiet: bool, fetch: F) -> Envelope
     where
         F: FnOnce() -> Fut,
         Fut: Future<Output = Result<Value>>,
     {
-        if let Some(e) = self.entries.lock().unwrap().get(key)
-            && e.at.is_some_and(|at| at.elapsed() < ttl)
-        {
-            return envelope(Some(e), false, quiet, None);
+        let fresh = |entries: &HashMap<String, Entry>| {
+            entries
+                .get(key)
+                .filter(|e| e.at.is_some_and(|at| at.elapsed() < ttl))
+                .map(|e| envelope(Some(e), false, quiet, None))
+        };
+        if let Some(env) = fresh(&self.entries.lock().unwrap()) {
+            return env;
+        }
+        let lock = self
+            .flights
+            .lock()
+            .unwrap()
+            .entry(key.to_string())
+            .or_default()
+            .clone();
+        // a caller that waited finds the entry the first one stored
+        let _flight = lock.lock().await;
+        if let Some(env) = fresh(&self.entries.lock().unwrap()) {
+            return env;
         }
         let started = Instant::now();
         let result = fetch().await;
@@ -125,16 +143,15 @@ impl Cache {
         }
     }
 
-    /// Drops cached results whose key starts with `prefix`, so the next poll
-    /// after an action shows its effect.
+    /// Drops cached results for `prefix` and the keys below it (`k8s:prod`
+    /// matches `k8s:prod:role:x`, not `k8s:prod-b`; a trailing `:` is
+    /// ignored), so the next poll after an action shows its effect.
     pub fn invalidate(&self, prefix: &str) {
-        for e in self
-            .entries
-            .lock()
-            .unwrap()
-            .iter_mut()
-            .filter(|(k, _)| k.starts_with(prefix))
-        {
+        let p = prefix.trim_end_matches(':');
+        for e in self.entries.lock().unwrap().iter_mut().filter(|(k, _)| {
+            k.strip_prefix(p)
+                .is_some_and(|rest| rest.is_empty() || rest.starts_with(':'))
+        }) {
             e.1.at = None;
         }
         self.changed.send_replace(());
